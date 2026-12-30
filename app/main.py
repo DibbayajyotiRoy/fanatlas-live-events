@@ -10,7 +10,8 @@ from typing import Annotated
 
 import asyncpg
 from fastapi import APIRouter, FastAPI, HTTPException, Path, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field
 
@@ -23,6 +24,21 @@ HEARTBEAT_SECONDS = 15
 STALE_SECONDS = 5  # the tailer polls at least once a second
 MAX_BODY_BYTES = 64 * 1024
 log = logging.getLogger("uvicorn.error")
+
+
+def sse(event: dict) -> str:
+    body = json.dumps(event, default=lambda value: value.isoformat())  # only datetimes need it
+    return f"id: {event['seq']}\nevent: match_event\ndata: {body}\n\n"
+
+
+async def heartbeat(hub: Hub) -> None:
+    """Tell every listener how old the data is. Its own task, so it keeps going when the tailer stalls."""
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        age = round(time.monotonic() - hub.synced_at, 2)
+        # A real event, not a comment EventSource cannot see, so a listener can tell a quiet match
+        # from stale data. No id: line and no seq, so no resume cursor moves.
+        hub.broadcast((None, f'event: heartbeat\ndata: {{"synced_age_s": {age}}}\n\n'))
 
 
 async def tail(url: str, hub: Hub, cursor: int) -> None:
@@ -45,9 +61,17 @@ async def tail(url: str, hub: Hub, cursor: int) -> None:
                 )
                 for row in rows:
                     event = dict(row)
-                    hub.publish(event.pop("match_id"), event)
+                    match_id = event.pop("match_id")
+                    # serialised here, once, instead of once per listener
+                    hub.publish(match_id, (event["seq"], sse(event)))
                     cursor = event["seq"]
-                hub.synced_at = time.monotonic()
+                    # a large batch can take longer than STALE_SECONDS: that is progress, not a stall
+                    # (synced_at is not touched: listeners of other matches are still waiting)
+                    hub.progress_at = time.monotonic()
+                    # let listeners drain: otherwise a burst larger than a queue would drop
+                    # every listener of the match, fast ones included
+                    await asyncio.sleep(0)
+                hub.synced_at = hub.progress_at = time.monotonic()
                 # the timeout is a poll that covers a missed notification
                 with suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(), 1)
@@ -81,18 +105,26 @@ async def lifespan(app: FastAPI):
         await db.apply_schema(pool)
         app.state.pool = pool
         app.state.hub = Hub()
+        app.state.states = {}  # match id -> (revision, JSON body), see the state route
         # read before serving requests: everything after this point gets published
         cursor = await pool.fetchval("SELECT COALESCE(max(seq), 0) FROM events")
-        tailer = asyncio.create_task(tail(url, app.state.hub, cursor))
+        tasks = [
+            asyncio.create_task(tail(url, app.state.hub, cursor)),
+            asyncio.create_task(heartbeat(app.state.hub)),
+        ]
         try:
             yield
         finally:
-            tailer.cancel()
-            with suppress(asyncio.CancelledError):
-                await tailer
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(title="fanatlas", lifespan=lifespan)
+
+
+# NUL is the one character Postgres text cannot hold; without this a GET would fail as a 500
+MatchId = Annotated[str, Path(max_length=200, pattern=r"^[^\x00]+$")]
 
 
 class EventIn(BaseModel):
@@ -128,7 +160,7 @@ ingest_router = APIRouter(route_class=IngestRoute)
 
 
 @ingest_router.post("/matches/{match_id}/events")
-async def ingest(match_id: Annotated[str, Path(max_length=200)], event: EventIn, request: Request):
+async def ingest(match_id: MatchId, event: EventIn, request: Request):
     try:
         status, seq = await db.append(
             request.app.state.pool, match_id, event.id, event.type, event.occurred_at, event.data
@@ -152,17 +184,25 @@ app.include_router(ingest_router)
 
 
 @app.get("/matches/{match_id}/state")
-async def state(match_id: str, request: Request):
-    return build_state(match_id, await db.match_events(request.app.state.pool, match_id))
-
-
-def sse(event: dict) -> str:
-    body = json.dumps(event, default=lambda value: value.isoformat())  # only datetimes need it
-    return f"id: {event['seq']}\nevent: match_event\ndata: {body}\n\n"
+async def state(match_id: MatchId, request: Request):
+    pool, states = request.app.state.pool, request.app.state.states
+    revision = await db.revision(pool, match_id)
+    cached = states.get(match_id)
+    if cached and cached[0] == revision:
+        body = cached[1]
+    else:
+        built = build_state(match_id, await db.match_events(pool, match_id))
+        # the encoded bytes: nothing can mutate them, and a hit skips the encoding as well
+        body = JSONResponse(jsonable_encoder(built)).body
+        # Per process. Bounded by one entry per match that has events and has been asked for:
+        # an unknown id is not stored, so anonymous requests cannot grow it.
+        if built["revision"]:
+            states[match_id] = (built["revision"], body)
+    return Response(body, media_type="application/json")
 
 
 @app.get("/matches/{match_id}/stream")
-async def stream(match_id: str, request: Request):
+async def stream(match_id: MatchId, request: Request):
     # The browser sends the header on reconnect; the query parameter is for manual resume.
     raw = request.headers.get("last-event-id", request.query_params.get("last_event_id", "0"))
     try:
@@ -188,20 +228,14 @@ async def stream(match_id: str, request: Request):
             for event in await db.match_events(pool, match_id, after=cursor):
                 yield sse(event)
                 last = event["seq"]
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), HEARTBEAT_SECONDS)
-                except TimeoutError:
-                    # A real event, not a comment EventSource cannot see, so a listener can tell a
-                    # quiet match from stale data. No id: line, so the resume cursor is untouched.
-                    age = round(time.monotonic() - hub.synced_at, 2)
-                    yield f'event: heartbeat\ndata: {{"synced_age_s": {age}}}\n\n'
-                    continue
-                if event is None:  # the hub dropped us for being too slow
-                    return
-                if event["seq"] > last:  # skip the overlap between replay and live
-                    yield sse(event)
-                    last = event["seq"]
+            # None: the hub dropped us for being too slow
+            while (item := await queue.get()) is not None:
+                seq, text = item
+                if seq is None:  # heartbeat
+                    yield text
+                elif seq > last:  # skip the overlap between replay and live
+                    yield text
+                    last = seq
         finally:
             hub.unsubscribe(match_id, queue)
 
@@ -224,7 +258,7 @@ async def readyz(request: Request):
     except Exception:
         log.exception("readiness check failed")
         database_ok = False
-    age = time.monotonic() - hub.synced_at
+    age = time.monotonic() - hub.progress_at
     ready = database_ok and age <= STALE_SECONDS
     body = {"ready": ready, "listeners": hub.count(), "tail_age_s": round(age, 2)}
     return JSONResponse(body, status_code=200 if ready else 503)

@@ -19,6 +19,8 @@ async def apply_schema(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn, conn.transaction():
         # locked because CREATE ... IF NOT EXISTS can still collide when processes start together
         await conn.execute("SELECT pg_advisory_xact_lock($1)", APPEND_LOCK)
+        # an index build on an existing table may outlast the pool's statement timeout
+        await conn.execute("SET LOCAL statement_timeout = 0")
         await conn.execute(SCHEMA.read_text())
 
 
@@ -66,6 +68,11 @@ async def append(
             *row,
         )
         return "conflict", stored["seq"]
+
+
+async def revision(pool: asyncpg.Pool, match_id: str) -> int:
+    """seq of the newest event of a match, 0 if it has none."""
+    return await pool.fetchval("SELECT COALESCE(max(seq), 0) FROM events WHERE match_id = $1", match_id)
 
 
 async def match_events(pool: asyncpg.Pool, match_id: str, after: int = 0) -> list[dict]:

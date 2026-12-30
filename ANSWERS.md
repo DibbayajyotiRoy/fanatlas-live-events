@@ -22,9 +22,9 @@ Trade-offs:
 
 ## 2. One failure to defend against, one to leave
 
-**Defend first: the provider feed going silent.** In the data, a dead feed looks exactly like a quiet spell in the match. Commentary keeps describing a state that is minutes old, predictions stay confidently wrong, and nothing tells anyone. Every other part of the system depends on this input, and replay cannot recover an event that never arrived. In three hours I would add a watchdog on the time since the last message: a provider heartbeat if they offer one, otherwise any event. Past a threshold the match is marked "data delayed", that status goes out on the stream so commentary says so and predictions freeze, and a person is paged.
+**Defend first: the provider feed going silent.** In the data, a dead feed looks exactly like a quiet spell in the match. Commentary keeps describing a state that is minutes old, predictions stay confidently wrong, and nothing tells anyone. Every other part of the system depends on this input, and replay cannot recover an event that never arrived. In three hours I would add a watchdog on the time since the last message: a provider heartbeat if they offer one, otherwise any event. Past a threshold the match is marked "data delayed", that status goes out on the stream so commentary says so and predictions freeze, and a person is paged. The half of this that sits inside our own system is built: listeners receive a heartbeat saying how fresh the data is, and the readiness check fails when our reader of the event log stalls. Detecting that the provider itself has gone quiet is the missing half.
 
-**Leave unprotected: the single API process and single database.** If the process dies, listeners lose the stream for the seconds a restart takes. Their clients reconnect with the id of the last event they received and replay what they missed from PostgreSQL, so no event is lost. Load is not the likely cause: one process served 3,000 local listeners, three times the brief, with every listener receiving every event. A database outage is worse, because ingest fails until it returns, and I am knowingly accepting that for launch.
+**Leave unprotected: the single API process and single database.** If the process dies, listeners lose the stream for the seconds a restart takes. Their clients reconnect with the id of the last event they received and replay what they missed from PostgreSQL, so no event is lost. Load is not the likely cause: one process delivered every event to 10,000 local listeners, ten times the brief, in under a second. A database outage is worse, because ingest fails until it returns, and I am knowingly accepting that for launch.
 
 The reason for choosing this way round: a crashed process is loud, short and recovers by itself. A silent feed is quiet and wrong. With time for one defence, I protect against quiet and wrong.
 
@@ -44,10 +44,11 @@ Not built:
 
 - Commentary and prediction generation. I built only the event path they would consume.
 - The revision tag on derived output and the listener-side discard described in answer 1.
-- The feed watchdog from answer 2.
-- Authentication on ingest and on the stream.
-- Alerts. Conflicting redeliveries and state warnings are recorded but nobody is told.
+- The provider half of the feed watchdog from answer 2.
+- Authentication on the stream. Ingest has a shared token, with no rotation.
+- Alerts. Conflicting redeliveries are logged and recorded, but nothing pages anyone.
+- A shared replay cache. Reconnect storms are the first thing to slow down: 5,000 listeners rejoining at once took about 12 seconds.
 - Match phases (half-time, full-time), own goals and penalties.
 - A load test over a real network. Mine ran on one machine.
 
-Next, in this order: the feed watchdog; revision-tagged commentary and predictions with the spoken correction; authentication on ingest; alerts on conflicts and warnings; a second API process behind a load balancer, which the design already allows because each process reads from PostgreSQL; then a load test at several times the expected audience.
+Next, in this order: the provider watchdog; revision-tagged commentary and predictions with the spoken correction; alerts on conflicts and warnings; the replay cache; a second API process behind a load balancer, which I tested and which needs no code change because each process reads from PostgreSQL; then a load test over a real network.

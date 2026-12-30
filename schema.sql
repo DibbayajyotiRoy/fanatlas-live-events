@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS events_match_order ON events (match_id, occurred_at, seq);
+-- a match's newest seq (the state cache asks on every request) and its replay; without it an older
+-- match makes Postgres walk back through every later row of every match
+CREATE INDEX IF NOT EXISTS events_match_seq ON events (match_id, seq);
 
 -- Same id redelivered with a different payload: kept for a human to look at.
 CREATE TABLE IF NOT EXISTS ingest_conflicts (

@@ -7,5 +7,6 @@ COPY schema.sql feed.txt ./
 COPY app app
 RUN useradd --system --no-create-home app
 USER app
-# SSE streams never finish on their own, so bound how long shutdown waits for them
-CMD [".venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
+# inside a container the published port needs every interface; on a host the default is local only
+ENV HOST=0.0.0.0
+CMD [".venv/bin/python", "-m", "app.serve"]

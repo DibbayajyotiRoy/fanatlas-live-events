@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date
@@ -11,7 +12,9 @@ from pathlib import Path
 import pytest
 from conftest import fetch
 
+from app import main
 from app.feed import parse_line
+from app.state import build_state
 
 FEED_FILE = Path(__file__).parent.parent / "feed.txt"
 FEED = [parse_line(line, date(2027, 1, 4)) for line in FEED_FILE.read_text().splitlines()]
@@ -32,6 +35,8 @@ def listen(api, match, **request):
 
     def events(response):
         for line in response.iter_lines():
+            # heartbeats keep resetting the client's read timeout, so bound the whole stream
+            assert time.monotonic() < deadline, "stream did not deliver in time"
             if line.startswith("event: "):
                 name = line.removeprefix("event: ")
             elif line.startswith("id: "):
@@ -41,6 +46,7 @@ def listen(api, match, **request):
                 assert event["seq"] == cursor  # the SSE id is what a client resumes from
                 yield event
 
+    deadline = time.monotonic() + 10
     with api.stream("GET", f"{match}/stream", **request) as response:
         response.raise_for_status()
         yield events(response)
@@ -207,3 +213,46 @@ def test_event_that_postgres_cannot_store_is_rejected_not_a_server_error(api, ma
     response = api.post(f"{match}/events", content=body, headers={"content-type": "application/json"})
     assert response.status_code == 422
     assert get_state(api, match)["events"] == []
+
+
+def test_cached_state_is_never_stale(api, match):
+    cancellation = next(event for event in FEED if event["type"] == "goal_cancelled")
+    ingest(api, match, [KICKOFF])
+    assert get_state(api, match)["score"] == {"home": 0, "away": 0}  # now cached
+
+    for event, home_score in [(GOAL, 1), (cancellation, 0)]:
+        [response] = ingest(api, match, [event])
+        state = get_state(api, match)
+        assert state["revision"] == response.json()["seq"]
+        assert state["score"]["home"] == home_score
+    assert state["events"][1]["cancelled_by"] == cancellation["id"]
+
+
+def test_unchanged_match_is_folded_once_and_never_mixed_up_with_another(api, match, monkeypatch):
+    folded = []
+
+    def counting(match_id, events):
+        folded.append(match_id)
+        return build_state(match_id, events)
+
+    monkeypatch.setattr(main, "build_state", counting)
+    other = f"{match}-other"
+    ingest(api, match, [KICKOFF, GOAL])
+    ingest(api, other, [KICKOFF])
+
+    for _ in range(3):
+        assert [event["id"] for event in get_state(api, match)["events"]] == [KICKOFF["id"], GOAL["id"]]
+        assert [event["id"] for event in get_state(api, other)["events"]] == [KICKOFF["id"]]
+    assert folded == [match.split("/")[-1], other.split("/")[-1]]
+
+
+def test_asking_for_unknown_matches_does_not_grow_the_cache(api, match):
+    before = set(main.app.state.states)
+    for number in range(50):
+        assert get_state(api, f"{match}-{number}")["events"] == []
+    assert set(main.app.state.states) == before
+
+
+@pytest.mark.parametrize("path", ["state", "stream"])
+def test_match_id_that_postgres_cannot_hold_is_rejected_not_a_server_error(api, path):
+    assert api.get(f"/matches/a%00b/{path}").status_code == 422

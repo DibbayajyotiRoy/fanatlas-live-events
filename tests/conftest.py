@@ -11,7 +11,9 @@ import httpx
 import pytest
 import uvicorn
 
+from app import main
 from app.main import DEFAULT_URL, app
+from app.serve import listening_socket
 
 TOKEN = os.environ["INGEST_TOKEN"] = "test-token"  # read at app startup
 DATABASE_URL = os.environ.get("DATABASE_URL", DEFAULT_URL)
@@ -44,9 +46,13 @@ def server():
             raise  # skipping here would let a misconfigured pipeline pass
         pytest.skip(f"PostgreSQL unreachable, run `docker compose up -d --wait db` ({error})")
 
-    # port 0: the OS picks a free one. The shutdown timeout ends any stream still open.
-    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning", timeout_graceful_shutdown=1))
-    thread = threading.Thread(target=server.run, daemon=True)
+    # Set before startup: the heartbeat task reads it each time it goes to sleep.
+    main.HEARTBEAT_SECONDS = 0.2
+    # port 0: the OS picks a free one. A stall timeout of 1 s instead of 30 so it can be tested.
+    sock = listening_socket("127.0.0.1", 0, stall_seconds=1)
+    # the shutdown timeout ends any stream still open
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     try:
         deadline = time.monotonic() + 10
@@ -68,7 +74,8 @@ def server_url(server):
 
 @pytest.fixture
 def api(server_url):
-    # The timeout also bounds every stream read, so no test can hang.
+    # The timeout bounds each read. Heartbeats keep resetting it on a stream, so listen() in
+    # test_api.py adds an overall deadline.
     headers = {"Authorization": f"Bearer {TOKEN}"}
     with httpx.Client(base_url=server_url, timeout=5, headers=headers) as client:
         yield client
