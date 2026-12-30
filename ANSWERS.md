@@ -10,7 +10,7 @@ Defend first: the provider feed going silent. It looks exactly like a quiet matc
 
 ## 3. One thing in the brief that is wrong, unclear or missing
 
-The brief asks for the correct order of events, but the feed has only whole-second times, no date or timezone, and no sequence number. Two events in the same second have no defined order, and a dropped event is invisible. I order by event time and then arrival, flag late arrivals and derive the score myself. Before launch I would ask the provider for a per-match sequence number.
+The brief asks for the correct order of events, but the feed has only whole-second times, no date or timezone, and no sequence number. Two events in the same second have no defined order, and a dropped event is invisible. I order by event time and then arrival, flag late arrivals and derive the score myself. Several things can happen in one second, so I would also add a priority by event type, so that the one that matters most is addressed first: a goal or its cancellation, then a red card, then other cards and substitutions. Today ties are broken only by arrival. Before launch I would ask the provider for a per-match sequence number.
 
 ## 4. What I did not build, and what I would build next
 
