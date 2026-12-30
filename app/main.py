@@ -248,6 +248,7 @@ async def healthz():
     return {"ok": True}  # liveness only: a database outage must not get the process restarted
 
 
+@app.get("/")  # so opening the service in a browser shows its status
 @app.get("/readyz")
 async def readyz(request: Request):
     hub = request.app.state.hub

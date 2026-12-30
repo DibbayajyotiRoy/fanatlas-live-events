@@ -275,3 +275,9 @@ def test_loadtest_script_reports_full_delivery(server_url):
     assert run.returncode == 0, run.stderr
     # checked as well because the script exits 0 even when deliveries are missing
     assert "20/20 listeners got every event once, in order" in run.stdout
+
+
+def test_home_route_reports_readiness(api):
+    response = api.get("/")
+    assert response.status_code == 200
+    assert response.json().keys() == {"ready", "listeners", "tail_age_s"}

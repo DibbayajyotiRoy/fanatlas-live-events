@@ -63,7 +63,7 @@ CI (`.github/workflows/ci.yml`) runs the same three commands against Postgres 16
 | `GET /matches/{match_id}/state` | score, timeline in match order, warnings, `revision` (highest `seq`) |
 | `GET /matches/{match_id}/stream` | SSE in arrival order; resume with `Last-Event-ID` or `?last_event_id=` |
 | `GET /healthz` | liveness: `{"ok": true}`, does not touch the database |
-| `GET /readyz` | readiness: `{ready, listeners, tail_age_s}`; 503 if the database does not answer or the log reader has made no progress for 5 s |
+| `GET /readyz`, `GET /` | readiness: `{ready, listeners, tail_age_s}`; 503 if the database does not answer or the log reader has made no progress for 5 s |
 
 Besides `match_event`, a stream carries:
 
