@@ -1,0 +1,6 @@
+14:02:10 id=e101 kickoff
+14:21:44 id=e102 goal home, player A, score 1-0
+14:21:44 id=e102 goal home, player A, score 1-0 (delivered again)
+14:23:05 id=e104 yellow_card away, player B
+14:22:50 id=e103 substitution (arrives after e104)
+14:24:30 id=e105 goal_cancelled ref=e102, reason=VAR
