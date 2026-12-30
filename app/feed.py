@@ -1,11 +1,14 @@
 """Parser for the provider's text feed."""
+
 import re
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 
 LINE = re.compile(r"(\d\d:\d\d:\d\d) id=(\S+) (\S+)(?: (.+))?")
 # trailing "(...)" is commentary added to the feed, not event data
 ANNOTATION = re.compile(r"\s*\([^()]*\)$")
-DETAIL = re.compile(r"(?P<team>home|away)|player (?P<player>.+)|score (?P<score>\d+-\d+)|(?P<key>\w+)=(?P<value>.+)")
+DETAIL = re.compile(
+    r"(?P<team>home|away)|player (?P<player>.+)|score (?P<score>\d+-\d+)|(?P<key>\w+)=(?P<value>.+)"
+)
 
 
 def parse_line(line: str, match_date: date) -> dict | None:
@@ -30,7 +33,7 @@ def parse_line(line: str, match_date: date) -> dict | None:
 
     try:
         # The feed carries neither date nor timezone: the caller gives the date, we assume UTC.
-        occurred_at = datetime.combine(match_date, time.fromisoformat(clock), timezone.utc)
+        occurred_at = datetime.combine(match_date, time.fromisoformat(clock), UTC)
     except ValueError:
         raise ValueError(error) from None
     return {"id": event_id, "type": type_, "occurred_at": occurred_at.isoformat(), "data": data}

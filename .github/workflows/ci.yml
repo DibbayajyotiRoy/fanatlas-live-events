@@ -1,0 +1,28 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: fanatlas
+          POSTGRES_USER: fanatlas
+          POSTGRES_PASSWORD: fanatlas
+        ports:
+          - 5433:5432  # matches the default DATABASE_URL
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U fanatlas -d fanatlas"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major-version tag after v7, so the full version is required
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest

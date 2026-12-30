@@ -18,6 +18,15 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql://fanatlas:fanatlas@db:5432/fanatlas
+      INGEST_TOKEN: ${INGEST_TOKEN:-dev-only-token}
+    # one socket per listener: the common default of 1024 sits right at 1,000 listeners
+    ulimits:
+      nofile: 65535
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
     ports:
       - "8000:8000"
     depends_on:

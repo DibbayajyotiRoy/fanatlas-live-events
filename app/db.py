@@ -1,4 +1,5 @@
 """All SQL lives here."""
+
 import json
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ async def append(
     pool: asyncpg.Pool, match_id: str, event_id: str, type_: str, occurred_at: datetime, data: dict
 ) -> tuple[str, int]:
     """Store an event once. Returns (accepted | duplicate | conflict, seq of the stored row)."""
+    row = (match_id, event_id, type_, occurred_at, data)
     async with pool.acquire() as conn, conn.transaction():
         # Taken before the insert assigns seq, so seq order equals commit order and a reader
         # using "seq > cursor" can never skip a row that committed late.
@@ -39,7 +41,7 @@ async def append(
             ON CONFLICT (match_id, event_id) DO NOTHING
             RETURNING seq
             """,
-            match_id, event_id, type_, occurred_at, data,
+            *row,
         )
         if seq is not None:
             await conn.execute("NOTIFY events")  # delivered only if this transaction commits
@@ -50,15 +52,18 @@ async def append(
         stored = await conn.fetchrow(
             "SELECT seq, type = $3 AND occurred_at = $4 AND data = $5 AS same "
             "FROM events WHERE match_id = $1 AND event_id = $2",
-            match_id, event_id, type_, occurred_at, data,
+            *row,
         )
         if stored["same"]:
             return "duplicate", stored["seq"]
-        # first version wins; the disagreeing one is recorded, not applied
+        # first version wins; the disagreeing one is recorded, not applied. Recorded once per
+        # payload, so a retrying sender cannot pile up rows; the append lock makes this race-free.
         await conn.execute(
             "INSERT INTO ingest_conflicts (match_id, event_id, type, occurred_at, data) "
-            "VALUES ($1, $2, $3, $4, $5)",
-            match_id, event_id, type_, occurred_at, data,
+            "SELECT $1, $2, $3, $4::timestamptz, $5::jsonb WHERE NOT EXISTS ("
+            "SELECT 1 FROM ingest_conflicts WHERE match_id = $1 AND event_id = $2 "
+            "AND type = $3 AND occurred_at = $4 AND data = $5)",
+            *row,
         )
         return "conflict", stored["seq"]
 

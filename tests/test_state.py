@@ -1,4 +1,5 @@
 """Match state is a pure function of the stored events; no database needed."""
+
 from copy import deepcopy
 from datetime import datetime
 from itertools import permutations
@@ -53,13 +54,16 @@ def test_cancellation_removes_only_the_goal_it_references():
 
 
 def test_events_that_cannot_be_applied_change_no_score_and_are_reported():
-    state = build_state("m", [
-        event(1, "g1", "goal", "14:10:00", team="home"),
-        event(2, "unknown-ref", "goal_cancelled", "14:11:00", ref="nope"),
-        event(3, "missing-ref", "goal_cancelled", "14:12:00"),
-        event(4, "no-team", "goal", "14:13:00"),
-        event(5, "bad-team", "goal", "14:14:00", team="referee"),
-    ])
+    state = build_state(
+        "m",
+        [
+            event(1, "g1", "goal", "14:10:00", team="home"),
+            event(2, "unknown-ref", "goal_cancelled", "14:11:00", ref="nope"),
+            event(3, "missing-ref", "goal_cancelled", "14:12:00"),
+            event(4, "no-team", "goal", "14:13:00"),
+            event(5, "bad-team", "goal", "14:14:00", team="referee"),
+        ],
+    )
     assert state["score"] == {"home": 1, "away": 0}
     assert len(state["warnings"]) == 4
     for id_ in ("unknown-ref", "missing-ref", "no-team", "bad-team"):
@@ -85,5 +89,9 @@ def test_input_is_not_mutated():
 
 def test_match_without_events():
     assert build_state("m", []) == {
-        "match_id": "m", "revision": 0, "score": {"home": 0, "away": 0}, "events": [], "warnings": [],
+        "match_id": "m",
+        "revision": 0,
+        "score": {"home": 0, "away": 0},
+        "events": [],
+        "warnings": [],
     }

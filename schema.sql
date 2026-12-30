@@ -23,3 +23,6 @@ CREATE TABLE IF NOT EXISTS ingest_conflicts (
     data        JSONB NOT NULL,
     received_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- the duplicate-conflict check runs while the append lock is held, so it must not scan the table
+CREATE INDEX IF NOT EXISTS ingest_conflicts_event ON ingest_conflicts (match_id, event_id);

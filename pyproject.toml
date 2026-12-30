@@ -12,8 +12,12 @@ dependencies = [
 dev = [
     "httpx",
     "pytest",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
 # the project is not installed as a package; let tests import `app`
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110

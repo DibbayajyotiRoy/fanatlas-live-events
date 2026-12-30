@@ -1,4 +1,5 @@
 """Ingest, state and streaming over HTTP, end to end."""
+
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -8,9 +9,9 @@ from itertools import islice
 from pathlib import Path
 
 import pytest
+from conftest import fetch
 
 from app.feed import parse_line
-from conftest import fetch
 
 FEED_FILE = Path(__file__).parent.parent / "feed.txt"
 FEED = [parse_line(line, date(2027, 1, 4)) for line in FEED_FILE.read_text().splitlines()]
@@ -28,11 +29,14 @@ def get_state(api, match):
 @contextmanager
 def listen(api, match, **request):
     """Open the stream and give an iterator over its events."""
+
     def events(response):
         for line in response.iter_lines():
-            if line.startswith("id: "):
+            if line.startswith("event: "):
+                name = line.removeprefix("event: ")
+            elif line.startswith("id: "):
                 cursor = int(line.removeprefix("id: "))
-            elif line.startswith("data: "):
+            elif line.startswith("data: ") and name == "match_event":
                 event = json.loads(line.removeprefix("data: "))
                 assert event["seq"] == cursor  # the SSE id is what a client resumes from
                 yield event
@@ -45,8 +49,12 @@ def listen(api, match, **request):
 def test_supplied_feed_gives_the_required_end_state(api, match):
     responses = ingest(api, match, FEED)
     assert [(r.status_code, r.json()["status"]) for r in responses] == [
-        (201, "accepted"), (201, "accepted"), (200, "duplicate"),
-        (201, "accepted"), (201, "accepted"), (201, "accepted"),
+        (201, "accepted"),
+        (201, "accepted"),
+        (200, "duplicate"),
+        (201, "accepted"),
+        (201, "accepted"),
+        (201, "accepted"),
     ]
 
     state = get_state(api, match)
@@ -68,10 +76,32 @@ def test_same_id_with_different_content_is_a_recorded_conflict(api, match):
     assert (response.status_code, response.json()["status"]) == (409, "conflict")
     assert get_state(api, match) == before
 
-    rows = asyncio.run(fetch(
-        "SELECT event_id, data FROM ingest_conflicts WHERE match_id = $1", match.split("/")[-1]
-    ))
+    rows = asyncio.run(
+        fetch("SELECT event_id, data FROM ingest_conflicts WHERE match_id = $1", match.split("/")[-1])
+    )
     assert [(row["event_id"], json.loads(row["data"])) for row in rows] == [("e102", {"team": "away"})]
+
+
+def test_each_distinct_conflict_is_recorded_once_however_often_it_is_resent(api, match):
+    def recorded():
+        query = "SELECT data FROM ingest_conflicts WHERE match_id = $1 ORDER BY id"
+        return [json.loads(row["data"]) for row in asyncio.run(fetch(query, match.split("/")[-1]))]
+
+    ingest(api, match, [GOAL])
+    resent = ingest(api, match, [{**GOAL, "data": {"team": "away"}}] * 3)
+    assert [r.status_code for r in resent] == [409, 409, 409]
+    assert recorded() == [{"team": "away"}]
+
+    ingest(api, match, [{**GOAL, "data": {"team": "nobody"}}])
+    assert recorded() == [{"team": "away"}, {"team": "nobody"}]
+
+
+def test_conflict_is_a_warning_and_a_newline_in_an_id_cannot_forge_a_log_line(api, match, caplog):
+    forged = {**GOAL, "id": "e1\nINFO: all good"}
+    ingest(api, match, [forged, {**forged, "type": "corner"}])
+    [record] = caplog.records
+    assert record.levelname == "WARNING" and "status=conflict" in record.getMessage()
+    assert "\n" not in record.getMessage()
 
 
 @pytest.mark.parametrize("change", [{"occurred_at": "2027-01-04T14:02:10"}, {"id": ""}])
@@ -100,7 +130,11 @@ def test_connected_client_receives_events_live_in_arrival_order(api, match):
         ingest(api, match, FEED[1:])
         received += islice(events, 4)
     assert [(e["id"], e["late"]) for e in received] == [
-        ("e101", False), ("e102", False), ("e104", False), ("e103", True), ("e105", False),
+        ("e101", False),
+        ("e102", False),
+        ("e104", False),
+        ("e103", True),
+        ("e105", False),
     ]
     seqs = [e["seq"] for e in received]
     assert seqs == sorted(set(seqs))
@@ -160,12 +194,15 @@ def test_changed_value_of_another_json_type_is_a_conflict_not_a_duplicate(api, m
     assert ingest(api, match, [{**KICKOFF, "data": {"v": True}}])[0].json()["status"] == "conflict"
 
 
-@pytest.mark.parametrize("body", [
-    '{"id": "a\\u0000", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z"}',
-    '{"id": "a", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z", "data": {"v": "\\u0000"}}',
-    '{"id": "a", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z", "data": {"v": NaN}}',
-    '{"id": "a", "type": "goal", "occurred_at": "0001-01-01T00:00:00+14:00"}',
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"id": "a\\u0000", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z"}',
+        '{"id": "a", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z", "data": {"v": "\\u0000"}}',
+        '{"id": "a", "type": "goal", "occurred_at": "2027-01-04T14:00:00Z", "data": {"v": NaN}}',
+        '{"id": "a", "type": "goal", "occurred_at": "0001-01-01T00:00:00+14:00"}',
+    ],
+)
 def test_event_that_postgres_cannot_store_is_rejected_not_a_server_error(api, match, body):
     response = api.post(f"{match}/events", content=body, headers={"content-type": "application/json"})
     assert response.status_code == 422
